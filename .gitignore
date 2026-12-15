@@ -52,6 +52,7 @@ logs/
 # MLflow
 mlruns/
 mlartifacts/
+mlflow.db
 
 # Project-specific
 infra/init-db.sh

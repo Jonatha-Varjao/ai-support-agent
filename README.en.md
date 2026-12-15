@@ -6,15 +6,16 @@ A web application with an LLM-powered support agent for Mission, with an admin d
 
 | Layer | Technology |
 |---|---|
-| Backend | Python 3.14, FastAPI, SQLAlchemy 2 (async), asyncpg, Alembic |
-| Database | PostgreSQL 17 + pgvector (RAG) |
+| Backend | Python 3.14, FastAPI, SQLAlchemy 2 (async), asyncpg, Alembic, uv |
+| Database | PostgreSQL 18 + pgvector (RAG) |
 | Frontend | React 19, Vite, TypeScript, TanStack Query, Zustand, Tailwind v4 |
 | Auth | httpOnly cookies + JWT (HS256) |
-| LLM | Gemini 2.0 Flash (provider-swappable; Google `google-genai` SDK) |
-| MCP | fastmcp server + Playwright (headless Chromium) for `web_fetch` |
-| Observability | MLflow (tracing server, shared Postgres backend) |
-| Container | Docker Compose (services: db, api, mcp, web) |
-| Tooling | uv (Python), bun (JS), ruff, eslint, prettier |
+| LLM | Gemini (`gemini-3.1-flash-lite`); deterministic provider when no key is configured |
+| MCP | fastmcp server + Playwright (headless Chromium) for `web_fetch`/`web_search` |
+| Cache | Redis Stack (HNSW vector index via `redis-py`) |
+| Observability | MLflow skinny tracing client; MLflow server (Docker Compose) |
+| Container | Docker Compose (services: db, redis, migrate, api, mcp, web, mlflow) |
+| Tooling | uv (Python), bun (JS), ruff, eslint, prettier, pytest + Testcontainers, Vitest |
 
 ## Architecture
 
@@ -39,7 +40,7 @@ graph TB
     end
 
     subgraph Data["Data layer"]
-        PG[("PostgreSQL 17<br/>+ pgvector + tsvector")]
+        PG[("PostgreSQL 18<br/>+ pgvector + tsvector")]
         Redis[("Redis<br/>semantic cache")]
     end
 
@@ -48,7 +49,7 @@ graph TB
     end
 
     subgraph Ext["External services"]
-        Gemini["Gemini 2.0 Flash<br/>chat + embeddings"]
+        Gemini["Gemini<br/>chat + embeddings"]
         Sites["External websites"]
     end
 
@@ -200,6 +201,7 @@ ai-support-agent/
 ├── services/
 │   └── mcp/                # fastmcp server (web_fetch)
 ├── infra/                  # Dockerfiles + docker-compose.yml
+├── .github/workflows/      # CI (Testcontainers, Playwright, Bun, Docker) + live Gemini smoke
 ├── specs/                  # (gitignored) planning docs
 └── .env.example            # all env vars
 ```
@@ -209,24 +211,58 @@ ai-support-agent/
 ### Prereqs
 
 - Docker + Docker Compose
-- A Gemini API key
+- A Gemini API key (optional: without one, `LLM_PROVIDER=auto` falls back to a deterministic provider)
 
 ### Steps
 
 1. `cp .env.example .env` and fill in:
-   - `GEMINI_API_KEY`: your Gemini key
+   - `GEMINI_API_KEY`: your Gemini key (optional for local deterministic mode)
    - `JWT_SECRET`: any random 32+ byte string
    - `ADMIN_EMAIL`: the email that gets admin role on first login
 
 2. `docker compose -f infra/docker-compose.yml up --build`
+   The one-shot `migrate` service runs `alembic upgrade head` before the API starts.
 
 3. Wait for the healthchecks to pass (about 30s). Services:
    - Web: http://localhost:5173
    - API: http://localhost:8000
    - MLflow UI: http://localhost:5000
-   - MCP: internal (not exposed to host)
+   - MCP: internal (not exposed to host; mapped on `:8001` for debugging) - browser process is reused across tool calls via the server lifespan
 
 4. Open http://localhost:5173. Enter any email. The admin email becomes an admin role automatically.
+
+### Migrations
+
+Alembic owns the schema in `apps/api/alembic`. Migrations run in the dedicated `migrate` service, not in the API lifespan, so multiple API replicas cannot race on startup.
+
+```bash
+# apply migrations outside Docker
+uv run --no-sync alembic -c apps/api/alembic.ini upgrade head
+
+# create a migration after changing models
+uv run --no-sync alembic -c apps/api/alembic.ini revision --autogenerate -m "describe change"
+
+# verify models and database are in sync (CI runs this)
+uv run --no-sync alembic -c apps/api/alembic.ini check
+```
+
+The database engine uses async SQLAlchemy 2 + `asyncpg` with a configurable connection pool (`DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT`, `DB_POOL_RECYCLE`) and `pool_pre_ping=True`.
+
+### Tests and CI
+
+```bash
+uv sync --frozen --all-packages --all-extras
+uv run --no-sync playwright install --with-deps chromium
+uv run --no-sync pytest -q apps/api/tests
+uv run --no-sync pytest -q services/mcp/tests
+uv run --no-sync ruff check apps/api services/mcp
+
+cd apps/web
+bun install --frozen-lockfile
+bun run lint && bun run typecheck && bun run test && bun run build
+```
+
+The API tests start **real** PostgreSQL 18 + pgvector and Redis Stack containers with Testcontainers, plus a real MCP server with Playwright fetching a local fixture page. The only deterministic test double is the external AI provider boundary (`LLM_PROVIDER=deterministic`), which avoids API cost and flakiness in PR CI. `.github/workflows/ci.yml` runs lint, API tests, MCP tests, web checks, Docker image builds and a Docker Compose health smoke test. `.github/workflows/live-gemini.yml` runs an optional live Gemini smoke test on a schedule/manual dispatch when the `GEMINI_API_KEY` repository secret exists.
 
 ## Knowledge base strategy
 
@@ -250,13 +286,13 @@ The API connects to it as an MCP client (`fastmcp.Client`) and binds both tools 
 - The **LLM decides** when a tool is needed. "Acesse o site da Mission e liste os produtos" naturally triggers a `web_fetch` call, and "busque notícias sobre Mission Brasil" triggers `web_search`, instead of the backend trying to pattern-match every possible phrasing.
 - Tool calls are executed by the API, the results get fed back to the LLM as a `ToolMessage`, and the LLM's follow-up response, now grounded in that tool output, is what gets streamed to the user.
 - Keeping the browser in a **separate process** means a slow or crashing page fetch can't take down the main API, and the browser dependency (Playwright + Chromium) doesn't bloat the API's container image.
-- A 20s synchronous timeout bounds worst-case latency on a stuck page load.
+- A 20s timeout bounds worst-case latency on a stuck page load, and a single Chromium browser is reused across tool calls through the FastMCP lifespan.
 
 ## Bonus features implemented
 
-- **Response cache (semantic)**: done. Redis, through a `RedisVectorStore` HNSW index, gets checked before any LLM call on the first message of a thread. A hit above `cache_sim_threshold` skips the LLM entirely and streams the cached answer, flagged to the frontend via `done.cached = true`. The cache is only consulted on the first turn of a thread, not mid-conversation, since later turns depend on conversation context that a plain semantic match can't capture.
+- **Response cache (semantic)**: done. Redis Stack, through a Redis HNSW vector index managed with `redis-py`, gets checked before any LLM call on the first message of a thread. A hit above `cache_sim_threshold` skips the LLM entirely and streams the cached answer, flagged to the frontend via `done.cached = true`. The cache is only consulted on the first turn of a thread, not mid-conversation, since later turns depend on conversation context that a plain semantic match can't capture. Cache failures are logged and never fail a chat request.
 - **Human handoff**: done. User intent to escalate ("quero falar com um atendente", "preciso de ajuda humana", and similar phrases) gets detected by embedding the user's message and comparing it against a bank of seed phrases via cosine similarity (`classify_handoff`), rather than brittle keyword matching. A detected handoff creates a `human_requests` row (status `open`) that's visible in `/admin/handoffs`, where support can move it to `contacted` or `closed`.
-- **Agent observability**: partially done. MLflow tracing is wired into the backend (`@mlflow.trace` on embedding, tool, and KB-seeding calls), and every span lands in the same Postgres-backed MLflow server, browsable at `:5000`. What's still missing is a dedicated `/admin` KPI page surfacing the bonus metrics (tokens consumed, cost per conversation, average response time, unanswered/handoff counts) inside the app itself, instead of requiring a reviewer to open the MLflow UI separately.
+- **Agent observability**: partially done. MLflow tracing is wired into the backend with the lightweight `mlflow-skinny` client (`@mlflow.trace` on embedding, retrieval, MCP tool, handoff and KB-seeding calls). If the MLflow server is reachable, spans are sent to the same Postgres-backed MLflow server, browsable at `:5000`; if it is unavailable, tracing disables itself without blocking app startup. What's still missing is a dedicated `/admin` KPI page surfacing the bonus metrics (tokens consumed, cost per conversation, average response time, unanswered/handoff counts) inside the app itself, instead of requiring a reviewer to open the MLflow UI separately.
 
 ## Mandatory features
 
@@ -294,6 +330,6 @@ New KB entries become searchable in the next chat. Unanswered and handoff entrie
 
 - The frontend reads from the backend over httpOnly cookies. There's no token handling in the JS bundle.
 - The chat streams via SSE, so the network panel will show a long-lived `text/event-stream` response when a message is sent.
-- MLflow traces every chat turn. The trace UI at `:5000` shows the full span tree (embed, cache, RAG, LLM, MCP).
-- The MCP `web_fetch` tool is invoked when the user asks in a "fetch the site" style; the agent auto-detects keywords like "acesse", "visite", "site da mission".
+- When MLflow is reachable, spans for embeddings, hybrid retrieval, handoff classification, MCP tool calls and KB seeding appear in the trace UI at `:5000`. Tracing degrades gracefully if MLflow is down.
+- The LLM decides when to call MCP tools (`web_fetch` / `web_search`) through tool calling; there is no keyword-based trigger in the backend.
 - The backend's semantic cache surfaces via the `done.cached` flag on the SSE event, and the LLM call gets skipped on a cache hit.
