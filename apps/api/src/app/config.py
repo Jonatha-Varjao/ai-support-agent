@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -10,11 +10,7 @@ import jwt
 from fastapi import Depends, HTTPException, Request, status
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-current_dir = Path(__file__).resolve().parent
-
-# 2. Go 4 levels up to hit the root_folder/
-# app (1) -> src (2) -> api (3) -> apps (4) -> root_folder
-ROOT_DIR = current_dir.parents[3]
+ROOT_DIR = Path(__file__).resolve().parents[3]
 
 
 class Settings(BaseSettings):
@@ -23,41 +19,41 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
     database_url: str = "postgresql+asyncpg://aiagent:aiagent@localhost:5432/aiagent"
+    db_pool_size: int = 5
+    db_max_overflow: int = 10
+    db_pool_timeout: int = 30
+    db_pool_recycle: int = 1800
+    db_pool_pre_ping: bool = True
 
     jwt_secret: str = "changeme"
     jwt_ttl_hours: int = 24
     admin_email: str = "admin@admin.com"
 
-    # Cookie
     cookie_name: str = "auth_token"
     cookie_secure: bool = False
     cookie_samesite: str = "lax"
 
+    llm_provider: str = "auto"
     gemini_api_key: str = ""
-
     embedding_dim: int = 384
 
     mcp_url: str = "http://mcp:8000/mcp"
     company_website_url: str = ""
-
     web_origin: str = "http://localhost:5173"
 
     rag_top_k: int = 5
-
-    cache_sim_threshold: float = 0.95
-
-    handoff_threshold: float = 0.70
     rag_unanswered_threshold: float = 0.35
+    vector_weight: float = 0.85
     history_char_budget: int = 3000
     history_msg_limit: int = 20
-    vector_weight: float = 0.85
+    handoff_threshold: float = 0.70
+    cache_sim_threshold: float = 0.95
 
-    # Redis
     redis_url: str = "redis://localhost:6379/0"
 
-    # MLflow
-    mlflow_tracking_uri: str = "http://mlflow:5000"
+    mlflow_tracking_uri: str = ""
     mlflow_experiment_name: str = "ai-support-agent-v2"
 
 
@@ -76,7 +72,7 @@ class CurrentUser:
 
 
 def create_access_token(email: str, role: str, user_id: str | None = None) -> str:
-    now = datetime.now(tz=timezone.utc)
+    now = datetime.now(tz=UTC)
     payload = {
         "sub": email,
         "role": role,
@@ -100,12 +96,13 @@ def _extract_token(request: Request) -> str:
 
 
 async def get_current_user(request: Request) -> CurrentUser:
-    token = request.cookies.get(settings.cookie_name)
+    auth_header = request.headers.get("Authorization", "")
+    token = auth_header.removeprefix("Bearer ") if auth_header.startswith("Bearer ") else request.cookies.get(settings.cookie_name)
     if not token:
         token = _extract_token(request)
     try:
         payload = decode_access_token(token)
-    except Exception:
+    except jwt.PyJWTError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
     user_id = payload.get("id")
     if not user_id:
@@ -117,9 +114,11 @@ async def get_current_user(request: Request) -> CurrentUser:
     )
 
 
-def require_role(required: str):
-    async def _require(user: Annotated[CurrentUser, Depends(get_current_user)]) -> CurrentUser:
-        if required == "admin" and not user.is_admin:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-        return user
-    return _require
+async def require_admin(user: Annotated[CurrentUser, Depends(get_current_user)]) -> CurrentUser:
+    if not user.is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
+    return user
+
+
+CurrentUserDependency = Annotated[CurrentUser, Depends(get_current_user)]
+AdminUser = Annotated[CurrentUser, Depends(require_admin)]

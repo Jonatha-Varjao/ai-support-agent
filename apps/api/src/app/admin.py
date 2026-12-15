@@ -1,19 +1,15 @@
 from __future__ import annotations
 
-import asyncio
 import json
-from pathlib import Path
 import uuid
-from typing import Optional
 
 import mlflow
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .config import ROOT_DIR as _ROOT_DIR
-from .config import CurrentUser, require_role
-from .db import AsyncSessionLocal, get_session
+from .config import ROOT_DIR, AdminUser
+from .db import DbSession, get_session_factory
 from .models import (
     AdminThreadList,
     AdminThreadOut,
@@ -45,18 +41,28 @@ EMBED_BATCH_SIZE = 100
 
 async def _get_or_404(session: AsyncSession, model, id: uuid.UUID):
     item = await session.get(model, id)
-    if not item:
+    if item is None:
         raise HTTPException(status_code=404, detail="Not found")
     return item
 
 
 async def _paginate(session: AsyncSession, stmt, page: int, size: int):
-    count_stmt = select(func.count()).select_from(stmt.subquery())
+    count_stmt = select(func.count()).select_from(stmt.order_by(None).subquery())
     total = (await session.execute(count_stmt)).scalar_one()
-    stmt = stmt.offset((page - 1) * size).limit(size)
-    result = await session.execute(stmt)
-    items = result.scalars().all()
-    return items, total
+    result = await session.execute(stmt.offset((page - 1) * size).limit(size))
+    return result, total
+
+
+def _unanswered_out(q: UnansweredQuestion, title: str | None, email: str | None) -> UnansweredOut:
+    return UnansweredOut.model_validate(q).model_copy(
+        update={"user_email": email, "thread_title": title}
+    )
+
+
+def _handoff_out(hr: HumanRequest, title: str | None, email: str | None) -> HumanRequestOut:
+    return HumanRequestOut.model_validate(hr).model_copy(
+        update={"user_email": email, "thread_title": title}
+    )
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -66,100 +72,67 @@ async def _paginate(session: AsyncSession, stmt, page: int, size: int):
 unanswered_router = APIRouter(tags=["admin"])
 
 
-async def _enrich_thread_user(session: AsyncSession, thread_id) -> tuple[str | None, str | None]:
-    result = await session.execute(
-        select(Thread.title, User.email).join(User, Thread.user_id == User.id).where(Thread.id == thread_id)
+def _unanswered_select():
+    return (
+        select(UnansweredQuestion, Thread.title, User.email)
+        .join(Thread, Thread.id == UnansweredQuestion.thread_id)
+        .join(User, User.id == Thread.user_id)
     )
-    row = result.one_or_none()
-    if row:
-        return row.title, row.email
-    return None, None
 
 
-async def _batch_enrich_thread_user(session: AsyncSession, thread_ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple[str | None, str | None]]:
-    if not thread_ids:
-        return {}
-    result = await session.execute(
-        select(Thread.id, Thread.title, User.email)
-        .join(User, Thread.user_id == User.id)
-        .where(Thread.id.in_(thread_ids))
-    )
-    return {row.id: (row.title, row.email) for row in result.all()}
-
-
-async def _enrich_unanswered(q: UnansweredQuestion, session: AsyncSession) -> UnansweredOut:
-    out = UnansweredOut(
-        id=q.id,
-        thread_id=q.thread_id,
-        message_id=q.message_id,
-        query=q.query,
-        top_sim=q.top_sim,
-        reason=q.reason,
-        resolved=q.resolved,
-        created_at=q.created_at,
-    )
-    out.thread_title, out.user_email = await _enrich_thread_user(session, q.thread_id)
-    return out
+async def _fetch_unanswered(session: AsyncSession, qid: uuid.UUID):
+    row = (
+        await session.execute(_unanswered_select().where(UnansweredQuestion.id == qid))
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return row
 
 
 @unanswered_router.get("", response_model=UnansweredList)
 async def list_unanswered(
-    reason: Optional[UnansweredReason] = Query(None),
-    resolved: Optional[bool] = None,
+    _admin: AdminUser,
+    session: DbSession,
+    reason: UnansweredReason | None = Query(None),
+    resolved: bool | None = None,
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
-    user: CurrentUser = Depends(require_role("admin")),
-    session: AsyncSession = Depends(get_session),
 ):
-    stmt = select(UnansweredQuestion).order_by(UnansweredQuestion.created_at.desc(), UnansweredQuestion.id.desc())
+    stmt = _unanswered_select().order_by(
+        UnansweredQuestion.created_at.desc(), UnansweredQuestion.id.desc()
+    )
     if reason:
         stmt = stmt.where(UnansweredQuestion.reason == reason)
     if resolved is not None:
         stmt = stmt.where(UnansweredQuestion.resolved == resolved)
-    items, total = await _paginate(session, stmt, page, size)
-    id_map = await _batch_enrich_thread_user(session, [q.thread_id for q in items])
-    enriched = []
-    for q in items:
-        title, email = id_map.get(q.thread_id, (None, None))
-        enriched.append(UnansweredOut(
-            id=q.id, thread_id=q.thread_id, message_id=q.message_id, query=q.query,
-            top_sim=q.top_sim, reason=q.reason, resolved=q.resolved, created_at=q.created_at,
-            user_email=email, thread_title=title,
-        ))
-    return UnansweredList(items=enriched, total=total, page=page, size=size)
+    result, total = await _paginate(session, stmt, page, size)
+    items = [_unanswered_out(q, title, email) for q, title, email in result.all()]
+    return UnansweredList(items=items, total=total, page=page, size=size)
 
 
 @unanswered_router.get("/{qid}", response_model=UnansweredOut)
-async def get_unanswered(
-    qid: uuid.UUID,
-    user: CurrentUser = Depends(require_role("admin")),
-    session: AsyncSession = Depends(get_session),
-):
-    q = await _get_or_404(session, UnansweredQuestion, qid)
-    return await _enrich_unanswered(q, session)
+async def get_unanswered(qid: uuid.UUID, _admin: AdminUser, session: DbSession):
+    q, title, email = await _fetch_unanswered(session, qid)
+    return _unanswered_out(q, title, email)
 
 
 @unanswered_router.patch("/{qid}", response_model=UnansweredOut)
 async def update_unanswered(
     qid: uuid.UUID,
     body: UnansweredUpdate,
-    user: CurrentUser = Depends(require_role("admin")),
-    session: AsyncSession = Depends(get_session),
+    _admin: AdminUser,
+    session: DbSession,
 ):
     q = await _get_or_404(session, UnansweredQuestion, qid)
     if body.resolved is not None:
         q.resolved = body.resolved
     await session.commit()
-    await session.refresh(q)
-    return await _enrich_unanswered(q, session)
+    q, title, email = await _fetch_unanswered(session, qid)
+    return _unanswered_out(q, title, email)
 
 
 @unanswered_router.delete("/{qid}", status_code=204)
-async def delete_unanswered(
-    qid: uuid.UUID,
-    user: CurrentUser = Depends(require_role("admin")),
-    session: AsyncSession = Depends(get_session),
-):
+async def delete_unanswered(qid: uuid.UUID, _admin: AdminUser, session: DbSession):
     q = await _get_or_404(session, UnansweredQuestion, qid)
     await session.delete(q)
     await session.commit()
@@ -173,7 +146,7 @@ async def delete_unanswered(
 kb_router = APIRouter(tags=["admin"])
 
 
-async def _enrich_kb(entry: KbEntry) -> KbEntryOut:
+def _kb_out(entry: KbEntry) -> KbEntryOut:
     return KbEntryOut(
         id=entry.id,
         category=entry.category,
@@ -185,41 +158,37 @@ async def _enrich_kb(entry: KbEntry) -> KbEntryOut:
 
 
 async def _reembed_background(entry_id: uuid.UUID) -> None:
-    async with AsyncSessionLocal() as bg_session:
+    async with get_session_factory()() as bg_session:
         await reembed_entry(entry_id, bg_session)
 
 
 @kb_router.get("", response_model=KbEntryList)
 async def list_kb(
-    category: Optional[str] = Query(None),
+    _admin: AdminUser,
+    session: DbSession,
+    category: str | None = Query(None),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
-    user: CurrentUser = Depends(require_role("admin")),
-    session: AsyncSession = Depends(get_session),
 ):
     stmt = select(KbEntry).order_by(KbEntry.updated_at.desc(), KbEntry.id.desc())
     if category:
         stmt = stmt.where(KbEntry.category == category)
-    items, total = await _paginate(session, stmt, page, size)
-    return KbEntryList(items=[await _enrich_kb(e) for e in items], total=total, page=page, size=size)
+    result, total = await _paginate(session, stmt, page, size)
+    items = [_kb_out(entry) for entry in result.scalars().all()]
+    return KbEntryList(items=items, total=total, page=page, size=size)
 
 
 @kb_router.get("/{kid}", response_model=KbEntryOut)
-async def get_kb_entry(
-    kid: uuid.UUID,
-    user: CurrentUser = Depends(require_role("admin")),
-    session: AsyncSession = Depends(get_session),
-):
-    entry = await _get_or_404(session, KbEntry, kid)
-    return await _enrich_kb(entry)
+async def get_kb_entry(kid: uuid.UUID, _admin: AdminUser, session: DbSession):
+    return _kb_out(await _get_or_404(session, KbEntry, kid))
 
 
 @kb_router.post("", response_model=KbEntryOut, status_code=201)
 async def create_kb_entry(
     body: KbEntryCreate,
     background_tasks: BackgroundTasks,
-    user: CurrentUser = Depends(require_role("admin")),
-    session: AsyncSession = Depends(get_session),
+    _admin: AdminUser,
+    session: DbSession,
 ):
     entry = KbEntry(category=body.category, title=body.title, content=body.content)
     entry.fts = func.to_tsvector("portuguese", entry.title + " " + entry.content)
@@ -227,7 +196,7 @@ async def create_kb_entry(
     await session.commit()
     await session.refresh(entry)
     background_tasks.add_task(_reembed_background, entry.id)
-    return await _enrich_kb(entry)
+    return _kb_out(entry)
 
 
 @kb_router.patch("/{kid}", response_model=KbEntryOut)
@@ -235,8 +204,8 @@ async def update_kb_entry(
     kid: uuid.UUID,
     body: KbEntryUpdate,
     background_tasks: BackgroundTasks,
-    user: CurrentUser = Depends(require_role("admin")),
-    session: AsyncSession = Depends(get_session),
+    _admin: AdminUser,
+    session: DbSession,
 ):
     entry = await _get_or_404(session, KbEntry, kid)
     if body.category is not None:
@@ -252,15 +221,11 @@ async def update_kb_entry(
     await session.refresh(entry)
     if body.content is not None:
         background_tasks.add_task(_reembed_background, entry.id)
-    return await _enrich_kb(entry)
+    return _kb_out(entry)
 
 
 @kb_router.delete("/{kid}", status_code=204)
-async def delete_kb_entry(
-    kid: uuid.UUID,
-    user: CurrentUser = Depends(require_role("admin")),
-    session: AsyncSession = Depends(get_session),
-):
+async def delete_kb_entry(kid: uuid.UUID, _admin: AdminUser, session: DbSession):
     entry = await _get_or_404(session, KbEntry, kid)
     await session.delete(entry)
     await session.commit()
@@ -274,68 +239,60 @@ async def delete_kb_entry(
 handoff_router = APIRouter(tags=["admin"])
 
 
-async def _enrich_handoff(hr: HumanRequest, session: AsyncSession) -> HumanRequestOut:
-    out = HumanRequestOut(
-        id=hr.id, user_id=hr.user_id, thread_id=hr.thread_id, status=hr.status, created_at=hr.created_at
+def _handoff_select():
+    return (
+        select(HumanRequest, Thread.title, User.email)
+        .join(Thread, Thread.id == HumanRequest.thread_id)
+        .join(User, User.id == Thread.user_id)
     )
-    out.thread_title, out.user_email = await _enrich_thread_user(session, hr.thread_id)
-    return out
+
+
+async def _fetch_handoff(session: AsyncSession, hrid: uuid.UUID):
+    row = (await session.execute(_handoff_select().where(HumanRequest.id == hrid))).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return row
 
 
 @handoff_router.get("", response_model=HumanRequestList)
 async def list_handoffs(
-    status: Optional[HandoffStatus] = Query(None),
+    _admin: AdminUser,
+    session: DbSession,
+    status: HandoffStatus | None = Query(None),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
-    user: CurrentUser = Depends(require_role("admin")),
-    session: AsyncSession = Depends(get_session),
 ):
-    stmt = select(HumanRequest).order_by(HumanRequest.created_at.desc(), HumanRequest.id.desc())
+    stmt = _handoff_select().order_by(HumanRequest.created_at.desc(), HumanRequest.id.desc())
     if status:
         stmt = stmt.where(HumanRequest.status == status)
-    items, total = await _paginate(session, stmt, page, size)
-    id_map = await _batch_enrich_thread_user(session, [hr.thread_id for hr in items])
-    enriched = []
-    for hr in items:
-        title, email = id_map.get(hr.thread_id, (None, None))
-        enriched.append(HumanRequestOut(
-            id=hr.id, user_id=hr.user_id, thread_id=hr.thread_id, status=hr.status, created_at=hr.created_at,
-            user_email=email, thread_title=title,
-        ))
-    return HumanRequestList(items=enriched, total=total, page=page, size=size)
+    result, total = await _paginate(session, stmt, page, size)
+    items = [_handoff_out(hr, title, email) for hr, title, email in result.all()]
+    return HumanRequestList(items=items, total=total, page=page, size=size)
 
 
 @handoff_router.get("/{hrid}", response_model=HumanRequestOut)
-async def get_handoff(
-    hrid: uuid.UUID,
-    user: CurrentUser = Depends(require_role("admin")),
-    session: AsyncSession = Depends(get_session),
-):
-    hr = await _get_or_404(session, HumanRequest, hrid)
-    return await _enrich_handoff(hr, session)
+async def get_handoff(hrid: uuid.UUID, _admin: AdminUser, session: DbSession):
+    hr, title, email = await _fetch_handoff(session, hrid)
+    return _handoff_out(hr, title, email)
 
 
 @handoff_router.patch("/{hrid}", response_model=HumanRequestOut)
 async def update_handoff(
     hrid: uuid.UUID,
     body: HumanRequestUpdate,
-    user: CurrentUser = Depends(require_role("admin")),
-    session: AsyncSession = Depends(get_session),
+    _admin: AdminUser,
+    session: DbSession,
 ):
     hr = await _get_or_404(session, HumanRequest, hrid)
     if body.status is not None:
         hr.status = body.status
     await session.commit()
-    await session.refresh(hr)
-    return await _enrich_handoff(hr, session)
+    hr, title, email = await _fetch_handoff(session, hrid)
+    return _handoff_out(hr, title, email)
 
 
 @handoff_router.delete("/{hrid}", status_code=204)
-async def delete_handoff(
-    hrid: uuid.UUID,
-    user: CurrentUser = Depends(require_role("admin")),
-    session: AsyncSession = Depends(get_session),
-):
+async def delete_handoff(hrid: uuid.UUID, _admin: AdminUser, session: DbSession):
     hr = await _get_or_404(session, HumanRequest, hrid)
     await session.delete(hr)
     await session.commit()
@@ -349,37 +306,33 @@ async def delete_handoff(
 
 @mlflow.trace(span_type="TASK")
 async def seed_kb(session: AsyncSession) -> int:
-    seed_path = _ROOT_DIR / "apps" / "api" / "seed" / "mission_br.json"
+    seed_path = ROOT_DIR / "apps" / "api" / "seed" / "mission_br.json"
     if not seed_path.exists():
         return 0
-    content = await asyncio.to_thread(Path(seed_path).read_text, encoding="utf-8")
-    entries = json.loads(content)
-    count = 0
+    entries = json.loads(seed_path.read_text(encoding="utf-8"))
+    added = 0
     for entry in entries:
-        result = await session.execute(select(KbEntry).where(KbEntry.title == entry["title"]))
-        existing = result.scalar_one_or_none()
+        existing = (
+            await session.execute(select(KbEntry.id).where(KbEntry.title == entry["title"]))
+        ).scalar_one_or_none()
         if existing:
             continue
-        kb = KbEntry(category=entry["category"], title=entry["title"], content=entry["content"])
-        session.add(kb)
-        count += 1
+        session.add(KbEntry(category=entry["category"], title=entry["title"], content=entry["content"]))
+        added += 1
     await session.commit()
+
+    unembedded = list(
+        (await session.execute(select(KbEntry).where(KbEntry.embedding.is_(None)))).scalars().all()
+    )
     embeddings = get_embeddings()
-    unembedded = await _get_unembedded(session)
     for i in range(0, len(unembedded), EMBED_BATCH_SIZE):
         batch = unembedded[i : i + EMBED_BATCH_SIZE]
-        texts = [e.content for e in batch]
-        vectors = await embeddings.aembed_documents(texts)
-        for kb_entry, vec in zip(batch, vectors):
-            kb_entry.embedding = vec
-            kb_entry.fts = func.to_tsvector("portuguese", kb_entry.title + " " + kb_entry.content)
+        vectors = await embeddings.aembed_documents([entry.content for entry in batch])
+        for entry, vector in zip(batch, vectors):
+            entry.embedding = vector
+            entry.fts = func.to_tsvector("portuguese", entry.title + " " + entry.content)
         await session.commit()
-    return count
-
-
-async def _get_unembedded(session: AsyncSession) -> list[KbEntry]:
-    result = await session.execute(select(KbEntry).where(KbEntry.embedding.is_(None)))
-    return list(result.scalars().all())
+    return added
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -391,45 +344,42 @@ threads_router = APIRouter(tags=["admin"])
 
 @threads_router.get("", response_model=AdminThreadList)
 async def list_all_threads(
-    user_id: Optional[str] = Query(None),
+    _admin: AdminUser,
+    session: DbSession,
+    user_id: uuid.UUID | None = Query(None),
     page: int = Query(1, ge=1),
     size: int = Query(50, ge=1, le=100),
-    user: CurrentUser = Depends(require_role("admin")),
-    session: AsyncSession = Depends(get_session),
 ):
-    stmt = select(Thread).order_by(Thread.updated_at.desc(), Thread.id.desc())
+    stmt = (
+        select(Thread, User.email)
+        .join(User, User.id == Thread.user_id)
+        .order_by(Thread.updated_at.desc(), Thread.id.desc())
+    )
     if user_id:
-        stmt = stmt.where(Thread.user_id == uuid.UUID(user_id))
-    items, total = await _paginate(session, stmt, page, size)
-    id_map = await _batch_enrich_thread_user(session, [t.id for t in items])
-    enriched = [
-        AdminThreadOut(id=t.id, title=t.title, user_email=id_map.get(t.id, (None, None))[1] or "—", updated_at=t.updated_at)
-        for t in items
+        stmt = stmt.where(Thread.user_id == user_id)
+    result, total = await _paginate(session, stmt, page, size)
+    items = [
+        AdminThreadOut(id=t.id, title=t.title, user_email=email or "—", updated_at=t.updated_at)
+        for t, email in result.all()
     ]
-    return AdminThreadList(items=enriched, total=total, page=page, size=size)
+    return AdminThreadList(items=items, total=total, page=page, size=size)
 
 
 @threads_router.get("/{thread_id}/messages", response_model=list[MessageOut])
 async def get_admin_thread_messages(
     thread_id: uuid.UUID,
+    _admin: AdminUser,
+    session: DbSession,
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
-    user: CurrentUser = Depends(require_role("admin")),
-    session: AsyncSession = Depends(get_session),
 ):
-    result = await session.execute(select(Thread).where(Thread.id == thread_id))
-    if not result.scalar_one_or_none():
-        raise HTTPException(status_code=404, detail="Thread não encontrado")
-    stmt = select(Message).where(Message.thread_id == thread_id).order_by(Message.created_at.asc(), Message.id.asc()).offset(offset).limit(limit)
-    result = await session.execute(stmt)
-    messages = result.scalars().all()
-    return [
-        MessageOut(
-            id=m.id,
-            thread_id=m.thread_id,
-            role=m.role,
-            content=m.content,
-            created_at=m.created_at,
-        )
-        for m in messages
-    ]
+    await _get_or_404(session, Thread, thread_id)
+    stmt = (
+        select(Message)
+        .where(Message.thread_id == thread_id)
+        .order_by(Message.created_at.asc(), Message.id.asc())
+        .offset(offset)
+        .limit(limit)
+    )
+    messages = (await session.execute(stmt)).scalars().all()
+    return [MessageOut.model_validate(message) for message in messages]

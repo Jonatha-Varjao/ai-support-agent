@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import traceback
+import urllib.parse
+import urllib.request
 from contextlib import asynccontextmanager
 
 import mlflow
@@ -17,49 +20,57 @@ from .admin import (
 )
 from .admin import seed_kb as _seed_kb
 from .auth import router as auth_router
-from .chat import get_phrase_embeddings
+from .chat import close_cache, get_phrase_embeddings, init_cache, init_mcp_client
 from .chat import router as chat_router
 from .config import settings
-from .db import AsyncSessionLocal, engine, run_migrations
+from .db import dispose_engine, get_session_factory
 from .providers import warmup_embeddings
+
+logger = logging.getLogger("uvicorn.error")
+
+
+def _mlflow_reachable(uri: str) -> bool:
+    parsed = urllib.parse.urlparse(uri)
+    if parsed.scheme not in {"http", "https"}:
+        return True
+    try:
+        with urllib.request.urlopen(f"{uri.rstrip('/')}/health", timeout=2) as response:
+            return response.status < 500
+    except Exception:
+        return False
+
+
+async def _init_mlflow() -> None:
+    uri = settings.mlflow_tracking_uri
+    if not uri:
+        mlflow.tracing.disable()
+        return
+    try:
+        if not await asyncio.to_thread(_mlflow_reachable, uri):
+            raise RuntimeError(f"MLflow is not reachable at {uri}")
+        await asyncio.to_thread(mlflow.set_tracking_uri, uri)
+        await asyncio.to_thread(mlflow.set_experiment, settings.mlflow_experiment_name)
+    except Exception:
+        logger.warning("MLflow unavailable; tracing disabled", exc_info=True)
+        mlflow.tracing.disable()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await _init_mlflow()
 
-    mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
-    mlflow.set_experiment(settings.mlflow_experiment_name)
-    mlflow.langchain.autolog()
-
-    await run_migrations()
-
-    async with AsyncSessionLocal() as session:
+    async with get_session_factory()() as session:
         await _seed_kb(session)
 
     await get_phrase_embeddings()
     await warmup_embeddings()
-
-    app.state.redis = None
-    redis_url = settings.redis_url
-    if redis_url:
-        import redis.asyncio as aioredis
-
-        try:
-            app.state.redis = aioredis.from_url(redis_url, decode_responses=True)
-        except Exception:
-            logging.getLogger(__name__).warning("Redis connection failed; semantic cache disabled", exc_info=True)
-
-    from .chat import init_cache as _init_cache
-    from .chat import init_mcp_client
-
-    _init_cache(redis_url=settings.redis_url)
-    init_mcp_client()
+    init_cache(settings.redis_url)
+    init_mcp_client(settings.mcp_url)
 
     yield
 
-    if app.state.redis:
-        await app.state.redis.close()
-    await engine.dispose()
+    await close_cache()
+    await dispose_engine()
 
 
 app = FastAPI(
@@ -82,9 +93,6 @@ app.include_router(unanswered_router, prefix="/admin/unanswered", tags=["admin"]
 app.include_router(kb_router, prefix="/admin/kb", tags=["admin"])
 app.include_router(handoff_router, prefix="/admin/handoffs", tags=["admin"])
 app.include_router(threads_router, prefix="/admin/threads", tags=["admin"])
-
-
-logger = logging.getLogger("uvicorn.error")
 
 
 @app.exception_handler(Exception)

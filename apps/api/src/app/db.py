@@ -1,26 +1,40 @@
 from __future__ import annotations
 
-import asyncio
-from pathlib import Path
+from typing import Annotated
 
-from alembic import command
-from alembic.config import Config
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from fastapi import Depends
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from .config import settings
 
-engine = create_async_engine(
-    settings.database_url,
-    pool_size=5,
-    max_overflow=10,
-    pool_pre_ping=True,
-)
+_engine: AsyncEngine | None = None
+_session_factory: async_sessionmaker[AsyncSession] | None = None
 
-AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
+
+def get_engine() -> AsyncEngine:
+    global _engine
+    if _engine is None:
+        _engine = create_async_engine(
+            settings.database_url,
+            pool_size=settings.db_pool_size,
+            max_overflow=settings.db_max_overflow,
+            pool_timeout=settings.db_pool_timeout,
+            pool_recycle=settings.db_pool_recycle,
+            pool_pre_ping=settings.db_pool_pre_ping,
+            pool_use_lifo=True,
+        )
+    return _engine
+
+
+def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    global _session_factory
+    if _session_factory is None:
+        _session_factory = async_sessionmaker(get_engine(), expire_on_commit=False)
+    return _session_factory
 
 
 async def get_session():
-    async with AsyncSessionLocal() as session:
+    async with get_session_factory()() as session:
         try:
             yield session
         except Exception:
@@ -28,10 +42,12 @@ async def get_session():
             raise
 
 
-async def run_migrations() -> None:
-    """Run Alembic to head. Failures crash the app so Docker restarts."""
-    alembic_ini = Path(__file__).resolve().parent.parent.parent / "alembic.ini"
-    config = Config(str(alembic_ini))
-    config.set_main_option("sqlalchemy.url", settings.database_url)
-    config.attributes["skip_logging"] = True
-    await asyncio.to_thread(command.upgrade, config, "head")
+async def dispose_engine() -> None:
+    global _engine, _session_factory
+    if _engine is not None:
+        await _engine.dispose()
+    _engine = None
+    _session_factory = None
+
+
+DbSession = Annotated[AsyncSession, Depends(get_session)]

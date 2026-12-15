@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Literal
 
 from pgvector.sqlalchemy import Vector
 from pydantic import BaseModel, ConfigDict, Field
@@ -12,6 +12,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     String,
     Text,
     text,
@@ -27,10 +28,6 @@ KbCategory = Literal["product", "service", "flow", "institutional", "faq"]
 HandoffStatus = Literal["open", "contacted", "closed"]
 UnansweredReason = Literal["no_context", "injection"]
 
-# ═══════════════════════════════════════════════════════════════
-# ORM models
-# ═══════════════════════════════════════════════════════════════
-
 
 class Base(DeclarativeBase):
     pass
@@ -40,23 +37,20 @@ class User(Base):
     __tablename__ = "users"
     __table_args__ = (CheckConstraint("role IN ('admin', 'user')", name="ck_users_role"),)
 
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid7
-    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid7)
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="user", server_default="user")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
 
-    threads: Mapped[list["Thread"]] = relationship(back_populates="user", cascade="all, delete-orphan")
-    human_requests: Mapped[list["HumanRequest"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    threads: Mapped[list[Thread]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    human_requests: Mapped[list[HumanRequest]] = relationship(back_populates="user", cascade="all, delete-orphan")
 
 
 class Thread(Base):
     __tablename__ = "threads"
+    __table_args__ = (Index("threads_user_id_ix", "user_id"),)
 
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid7
-    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid7)
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
@@ -64,21 +58,23 @@ class Thread(Base):
     archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
 
-    user: Mapped["User"] = relationship(back_populates="threads")
-    messages: Mapped[list["Message"]] = relationship(back_populates="thread", cascade="all, delete-orphan")
-    unanswered_questions: Mapped[list["UnansweredQuestion"]] = relationship(
+    user: Mapped[User] = relationship(back_populates="threads")
+    messages: Mapped[list[Message]] = relationship(back_populates="thread", cascade="all, delete-orphan")
+    unanswered_questions: Mapped[list[UnansweredQuestion]] = relationship(
         back_populates="thread", cascade="all, delete-orphan"
     )
-    human_requests: Mapped[list["HumanRequest"]] = relationship(back_populates="thread", cascade="all, delete-orphan")
+    human_requests: Mapped[list[HumanRequest]] = relationship(back_populates="thread", cascade="all, delete-orphan")
 
 
 class Message(Base):
     __tablename__ = "messages"
-    __table_args__ = (CheckConstraint("role IN ('user', 'assistant', 'tool')", name="ck_messages_role"),)
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid7
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'assistant', 'tool')", name="ck_messages_role"),
+        Index("messages_thread_id_ix", "thread_id"),
+        Index("messages_created_at_ix", "created_at"),
     )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid7)
     thread_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("threads.id", ondelete="CASCADE"), nullable=False
     )
@@ -87,8 +83,8 @@ class Message(Base):
     tool_calls: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
 
-    thread: Mapped["Thread"] = relationship(back_populates="messages")
-    unanswered_questions: Mapped[list["UnansweredQuestion"]] = relationship(
+    thread: Mapped[Thread] = relationship(back_populates="messages")
+    unanswered_questions: Mapped[list[UnansweredQuestion]] = relationship(
         back_populates="message", cascade="all, delete-orphan"
     )
 
@@ -96,12 +92,22 @@ class Message(Base):
 class KbEntry(Base):
     __tablename__ = "kb_entries"
     __table_args__ = (
-        CheckConstraint("category IN ('product', 'service', 'flow', 'institutional', 'faq')", name="ck_kb_category"),
+        CheckConstraint(
+            "category IN ('product', 'service', 'flow', 'institutional', 'faq')",
+            name="ck_kb_category",
+        ),
+        Index("kb_entries_fts_gin", "fts", postgresql_using="gin"),
+        Index("kb_entries_category_ix", "category"),
+        Index("kb_entries_embedding_null_ix", "embedding", postgresql_where=text("embedding IS NULL")),
+        Index(
+            "kb_entries_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid7
-    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid7)
     category: Mapped[str] = mapped_column(String(32), nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
@@ -112,11 +118,12 @@ class KbEntry(Base):
 
 class UnansweredQuestion(Base):
     __tablename__ = "unanswered_questions"
-    __table_args__ = (CheckConstraint("reason IN ('no_context', 'injection')", name="ck_unanswered_reason"),)
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid7
+    __table_args__ = (
+        CheckConstraint("reason IN ('no_context', 'injection')", name="ck_unanswered_reason"),
+        Index("unresolved_ix", "created_at", postgresql_where=text("resolved = false")),
     )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid7)
     thread_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("threads.id", ondelete="CASCADE"), nullable=False
     )
@@ -129,17 +136,18 @@ class UnansweredQuestion(Base):
     resolved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
 
-    thread: Mapped["Thread"] = relationship(back_populates="unanswered_questions")
-    message: Mapped["Message"] = relationship(back_populates="unanswered_questions")
+    thread: Mapped[Thread] = relationship(back_populates="unanswered_questions")
+    message: Mapped[Message] = relationship(back_populates="unanswered_questions")
 
 
 class HumanRequest(Base):
     __tablename__ = "human_requests"
-    __table_args__ = (CheckConstraint("status IN ('open', 'contacted', 'closed')", name="ck_human_status"),)
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid7
+    __table_args__ = (
+        CheckConstraint("status IN ('open', 'contacted', 'closed')", name="ck_human_status"),
+        Index("open_handoffs_ix", "created_at", postgresql_where=text("status = 'open'")),
     )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid7)
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
@@ -149,31 +157,26 @@ class HumanRequest(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="open", server_default="open")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
 
-    user: Mapped["User"] = relationship(back_populates="human_requests")
-    thread: Mapped["Thread"] = relationship(back_populates="human_requests")
+    user: Mapped[User] = relationship(back_populates="human_requests")
+    thread: Mapped[Thread] = relationship(back_populates="human_requests")
 
 
-# ═══════════════════════════════════════════════════════════════
-# Pydantic schemas
-# ═══════════════════════════════════════════════════════════════
+class ORMModel(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
 
 
 class ChatRequest(BaseModel):
-    thread_id: Optional[str] = None
+    thread_id: str | None = None
     content: str = Field(..., max_length=4000)
 
 
-class ThreadOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class ThreadOut(ORMModel):
     id: uuid.UUID
     title: str
     updated_at: datetime
 
 
-class AdminThreadOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class AdminThreadOut(ORMModel):
     id: uuid.UUID
     title: str
     user_email: str
@@ -191,9 +194,7 @@ class ThreadRename(BaseModel):
     title: str = Field(..., max_length=100)
 
 
-class MessageOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class MessageOut(ORMModel):
     id: uuid.UUID
     thread_id: uuid.UUID
     role: str
@@ -201,9 +202,7 @@ class MessageOut(BaseModel):
     created_at: datetime
 
 
-class UnansweredOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class UnansweredOut(ORMModel):
     id: uuid.UUID
     thread_id: uuid.UUID
     message_id: uuid.UUID
@@ -212,8 +211,8 @@ class UnansweredOut(BaseModel):
     reason: UnansweredReason
     resolved: bool
     created_at: datetime
-    user_email: Optional[str] = None
-    thread_title: Optional[str] = None
+    user_email: str | None = None
+    thread_title: str | None = None
 
 
 class UnansweredList(BaseModel):
@@ -224,19 +223,17 @@ class UnansweredList(BaseModel):
 
 
 class UnansweredUpdate(BaseModel):
-    resolved: Optional[bool] = None
+    resolved: bool | None = None
 
 
-class HumanRequestOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class HumanRequestOut(ORMModel):
     id: uuid.UUID
     user_id: uuid.UUID
     thread_id: uuid.UUID
     status: HandoffStatus
     created_at: datetime
-    user_email: Optional[str] = None
-    thread_title: Optional[str] = None
+    user_email: str | None = None
+    thread_title: str | None = None
 
 
 class HumanRequestList(BaseModel):
@@ -247,12 +244,10 @@ class HumanRequestList(BaseModel):
 
 
 class HumanRequestUpdate(BaseModel):
-    status: Optional[HandoffStatus] = None
+    status: HandoffStatus | None = None
 
 
-class KbEntryOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class KbEntryOut(ORMModel):
     id: uuid.UUID
     category: KbCategory
     title: str
@@ -275,6 +270,6 @@ class KbEntryCreate(BaseModel):
 
 
 class KbEntryUpdate(BaseModel):
-    category: Optional[KbCategory] = None
-    title: Optional[str] = Field(None, max_length=200)
-    content: Optional[str] = Field(None, max_length=5000)
+    category: KbCategory | None = None
+    title: str | None = Field(None, max_length=200)
+    content: str | None = Field(None, max_length=5000)
