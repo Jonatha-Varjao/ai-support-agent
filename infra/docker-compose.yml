@@ -1,3 +1,14 @@
+x-api-build: &api-build
+  context: ..
+  dockerfile: infra/Dockerfile.api
+
+x-api-env: &api-env
+  DATABASE_URL: postgresql+asyncpg://aiagent:aiagent@db:5432/aiagent
+  REDIS_URL: redis://redis:6379/0
+  MCP_URL: http://mcp:8000/mcp
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+  ADMIN_EMAIL: admin@admin.com
+
 services:
   db:
     image: pgvector/pgvector:pg18
@@ -37,7 +48,7 @@ services:
       - app_network
 
   redis:
-    image: redis/redis-stack-server:latest
+    image: redis/redis-stack-server:7.4.0-v8
     ports:
       - "6379:6379"
     healthcheck:
@@ -68,21 +79,35 @@ services:
       PYTHONUNBUFFERED: "1"
     ports:
       - "8001:8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import socket; s = socket.create_connection(('127.0.0.1', 8000), 2); s.close()",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks:
+      - app_network
+
+  migrate:
+    build: *api-build
+    env_file: ../.env
+    environment: *api-env
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
     networks:
       - app_network
 
   api:
-    build:
-      context: ..
-      dockerfile: infra/Dockerfile.api
+    build: *api-build
     env_file: ../.env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://aiagent:aiagent@db:5432/aiagent
-      REDIS_URL: redis://redis:6379/0
-      LLM_PROVIDER: gemini
-      MCP_URL: http://mcp:8000/mcp
-      ENV: dev
-      ADMIN_EMAIL: admin@admin.com
+    environment: *api-env
     ports:
       - "8000:8000"
     depends_on:
@@ -90,6 +115,21 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      mcp:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
     networks:
       - app_network
 
@@ -99,6 +139,20 @@ services:
       dockerfile: infra/Dockerfile.web
     ports:
       - "5173:5173"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:5173').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
     networks:
       - app_network
 

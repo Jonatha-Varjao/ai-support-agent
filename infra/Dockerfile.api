@@ -1,14 +1,25 @@
 FROM python:3.14-slim
 
+COPY --from=ghcr.io/astral-sh/uv:0.12.17 /uv /uvx /bin/
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends libpq-dev gcc && rm -rf /var/lib/apt/lists/*
-RUN pip install uv
 
-COPY pyproject.toml uv.lock* ./
-COPY apps/api/pyproject.toml apps/api/
+COPY pyproject.toml uv.lock ./
+COPY apps/api/pyproject.toml apps/api/pyproject.toml
+COPY services/mcp/pyproject.toml services/mcp/pyproject.toml
 
-RUN uv sync --frozen --directory apps/api || uv sync --directory apps/api
+RUN uv sync --frozen --package api --no-dev
 
 COPY apps/api apps/api
 
-CMD ["uv", "run", "--directory", "apps/api", "uvicorn", "src.app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+WORKDIR /app/apps/api
+ENV PATH="/app/.venv/bin:$PATH"
+
+EXPOSE 8000
+
+CMD ["uvicorn", "src.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
