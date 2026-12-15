@@ -6,16 +6,16 @@ A web application with an LLM-powered support agent for Mission, with an admin d
 
 | Layer | Technology |
 |---|---|
-| Backend | Python 3.14, FastAPI, SQLAlchemy 2 (async), asyncpg, Alembic, uv |
+| Backend | Python 3.15, FastAPI, SQLAlchemy 2 (async), asyncpg, Alembic, uv |
 | Database | PostgreSQL 18 + pgvector (RAG) |
-| Frontend | React 19, Vite, TypeScript, TanStack Query, Zustand, Tailwind v4 |
+| Frontend | React 19, Vite 8, TypeScript 7, TanStack Query, Zustand, Tailwind v4 |
 | Auth | httpOnly cookies + JWT (HS256) |
 | LLM | Gemini (`gemini-3.1-flash-lite`); deterministic provider when no key is configured |
 | MCP | fastmcp server + Playwright (headless Chromium) for `web_fetch`/`web_search` |
 | Cache | Redis Stack (HNSW vector index via `redis-py`) |
 | Observability | MLflow skinny tracing client; MLflow server (Docker Compose) |
 | Container | Docker Compose (services: db, redis, migrate, api, mcp, web, mlflow) |
-| Tooling | uv (Python), bun (JS), ruff, eslint, prettier, pytest + Testcontainers, Vitest |
+| Tooling | uv (Python), Bun (JS), ruff, oxlint, prettier, pytest + Testcontainers, Vitest |
 
 ## Architecture
 
@@ -262,7 +262,7 @@ bun install --frozen-lockfile
 bun run lint && bun run typecheck && bun run test && bun run build
 ```
 
-The API tests start **real** PostgreSQL 18 + pgvector and Redis Stack containers with Testcontainers, plus a real MCP server with Playwright fetching a local fixture page. The only deterministic test double is the external AI provider boundary (`LLM_PROVIDER=deterministic`), which avoids API cost and flakiness in PR CI. `.github/workflows/ci.yml` runs lint, API tests, MCP tests, web checks, Docker image builds and a Docker Compose health smoke test. `.github/workflows/live-gemini.yml` runs an optional live Gemini smoke test on a schedule/manual dispatch when the `GEMINI_API_KEY` repository secret exists.
+The API tests start **real** PostgreSQL 18 + pgvector and Redis Stack containers with Testcontainers, plus a real MCP server with Playwright fetching a local fixture page. The only deterministic test double is the external AI provider boundary (`LLM_PROVIDER=deterministic`), which avoids API cost and flakiness in PR CI. Frontend lint uses Oxlint with type-aware rules on TypeScript 7 (`oxlint --type-aware`). `.github/workflows/ci.yml` runs lint, API tests, MCP tests, web checks, Docker image builds and a Docker Compose health smoke test. `.github/workflows/live-gemini.yml` runs an optional live Gemini smoke test on a schedule/manual dispatch when the `GEMINI_API_KEY` repository secret exists.
 
 ## Knowledge base strategy
 
