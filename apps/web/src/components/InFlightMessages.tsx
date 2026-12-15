@@ -8,10 +8,10 @@ export default function InFlightMessages({ threadId }: { threadId?: string }) {
   return (
     <>
       {inFlight.userContent && (
-        <MessageBubble role="user" content={inFlight.userContent} timestamp={inFlight.createdAt} />
+        <MessageBubble author="user" content={inFlight.userContent} timestamp={inFlight.createdAt} />
       )}
       {inFlight.text ? (
-        <MessageBubble role="assistant" content={inFlight.text} />
+        <MessageBubble author="assistant" content={inFlight.text} />
       ) : (
         <TypingIndicator />
       )}

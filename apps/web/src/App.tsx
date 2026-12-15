@@ -28,7 +28,7 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    hydrate();
+    void hydrate();
   }, [hydrate]);
 
   useEffect(() => {

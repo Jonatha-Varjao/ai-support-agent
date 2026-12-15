@@ -34,7 +34,7 @@ export default function AdminChatPage() {
           {items.map((msg) => (
             <MessageBubble
               key={msg.id}
-              role={msg.role as "user" | "assistant"}
+              author={msg.role === "user" ? "user" : "assistant"}
               content={msg.content}
               timestamp={msg.created_at}
             />

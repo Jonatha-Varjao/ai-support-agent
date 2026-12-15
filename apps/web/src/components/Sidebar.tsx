@@ -21,11 +21,13 @@ export default function Sidebar() {
     if (editingId) inputRef.current?.focus();
   }, [editingId]);
 
-  const handleNew = () => navigate("/");
+  const handleNew = () => {
+    void navigate("/");
+  };
 
   const handleSelect = (id: string) => {
     if (editingId) return;
-    navigate(`/c/${id}`);
+    void navigate(`/c/${id}`);
   };
 
   const startEdit = (id: string, title: string) => {
@@ -52,7 +54,7 @@ export default function Sidebar() {
   };
 
   const handleEditKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter") saveEdit();
+    if (e.key === "Enter") void saveEdit();
     if (e.key === "Escape") setEditingId(null);
   };
 
@@ -119,6 +121,8 @@ export default function Sidebar() {
               {editingId !== t.id && (
                 <div className="absolute right-1 top-1/2 hidden -translate-y-1/2 gap-0.5 group-hover:flex">
                   <button
+                    type="button"
+                    aria-label="Renomear conversa"
                     onClick={(e) => { e.stopPropagation(); startEdit(t.id, t.title); }}
                     className="rounded p-1 text-gray-400 hover:bg-gray-200 hover:text-gray-600 dark:hover:bg-gray-700 dark:hover:text-gray-300"
                     title="Renomear"
@@ -128,6 +132,8 @@ export default function Sidebar() {
                     </svg>
                   </button>
                   <button
+                    type="button"
+                    aria-label="Excluir conversa"
                     onClick={(e) => { e.stopPropagation(); handleDelete(t.id); }}
                     className="rounded p-1 text-gray-400 hover:bg-red-100 hover:text-red-500 dark:hover:bg-red-900/30 dark:hover:text-red-400"
                     title="Excluir"

@@ -25,14 +25,16 @@ export default function ChatPage() {
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (serverMessages || inFlight?.text) {
+      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
   }, [serverMessages, inFlight?.text]);
 
   useEffect(() => {
     return () => {
       clearInFlight();
     };
-  }, [clearInFlight, threadId]);
+  }, [clearInFlight]);
 
   useEffect(() => {
     if (serverMessages && serverMessages.length > 0 && inFlight && !streaming) {
@@ -65,9 +67,16 @@ export default function ChatPage() {
               Inicie a conversa enviando uma mensagem
             </div>
           )}
-          {messages.filter(msg => msg.role !== "tool").map((msg) => (
-            <MessageBubble key={msg.id} role={msg.role as "user" | "assistant"} content={msg.content} timestamp={msg.created_at} />
-          ))}
+          {messages
+            .filter((msg) => msg.role !== "tool")
+            .map((msg) => (
+              <MessageBubble
+                key={msg.id}
+                author={msg.role === "user" ? "user" : "assistant"}
+                content={msg.content}
+                timestamp={msg.created_at}
+              />
+            ))}
           <InFlightMessages threadId={threadId} />
           <div ref={bottomRef} />
         </div>

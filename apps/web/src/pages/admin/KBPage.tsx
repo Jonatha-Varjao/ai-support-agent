@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useKBList, useKBCreate, useKBUpdate, useKBDelete } from "../../hooks/useAdmin";
-import type { KBCreateRequest, KBUpdateRequest, KBListItem } from "../../api/admin";
+import type { KBCreateRequest, KBListItem } from "../../api/admin";
 import { KB_CATEGORIES, KB_CATEGORY_LABELS, ADMIN_PAGE_SIZE } from "../../api/admin";
 import KBFormDrawer from "../../components/KBFormDrawer";
 import Skeleton from "../../components/Skeleton";
@@ -22,11 +22,11 @@ export default function KBPage() {
   const openEdit = (e: KBListItem) => { setEditingEntry(e); setDrawerOpen(true); };
   const closeDrawer = () => setDrawerOpen(false);
 
-  const handleSave = async (body: KBCreateRequest | KBUpdateRequest) => {
+  const handleSave = async (body: KBCreateRequest) => {
     if (editingEntry) {
-      await update.mutateAsync({ id: editingEntry.id, body: body as KBUpdateRequest });
+      await update.mutateAsync({ id: editingEntry.id, body });
     } else {
-      await create.mutateAsync(body as KBCreateRequest);
+      await create.mutateAsync(body);
     }
   };
 
@@ -43,6 +43,7 @@ export default function KBPage() {
         <div className="flex items-center gap-3">
           <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">Base de conhecimento</h2>
           <select
+            aria-label="Filtrar por categoria"
             value={category}
             onChange={(e) => { setCategory(e.target.value); setPage(1); }}
             className="rounded-lg border border-gray-300 px-3 py-1.5 text-sm text-gray-900 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
@@ -70,7 +71,9 @@ export default function KBPage() {
                 <th className="pb-2 pr-4 font-medium">Título</th>
                 <th className="pb-2 pr-4 font-medium">Categoria</th>
                 <th className="pb-2 pr-4 font-medium">Atualizado</th>
-                <th className="pb-2 font-medium" />
+                <th className="pb-2 font-medium">
+                  <span className="sr-only">Ações</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -102,13 +105,14 @@ export default function KBPage() {
         </div>
       )}
 
-      <KBFormDrawer
-        open={drawerOpen}
-        onClose={closeDrawer}
-        onSave={handleSave}
-        initial={editingEntry}
-        saving={create.isPending || update.isPending}
-      />
+      {drawerOpen && (
+        <KBFormDrawer
+          onClose={closeDrawer}
+          onSave={handleSave}
+          initial={editingEntry}
+          saving={create.isPending || update.isPending}
+        />
+      )}
     </div>
   );
 }

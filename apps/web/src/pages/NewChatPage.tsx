@@ -6,7 +6,12 @@ import ChatInput from "../components/ChatInput";
 
 export default function NewChatPage() {
   const navigate = useNavigate();
-  const onDone = useCallback((tid: string) => navigate(`/c/${tid}`, { replace: true }), [navigate]);
+  const onDone = useCallback(
+    async (tid: string) => {
+      await navigate(`/c/${tid}`, { replace: true });
+    },
+    [navigate],
+  );
   const { send, streaming } = useStreamChat({ onDone });
 
   const handleSend = useCallback(async (text: string) => {

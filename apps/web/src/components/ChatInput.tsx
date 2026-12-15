@@ -42,6 +42,8 @@ export default function ChatInput({ onSend, disabled }: Props) {
           className="max-h-48 min-h-[44px] flex-1 resize-none rounded-xl border border-gray-300 bg-gray-50 px-4 py-3 text-sm text-gray-900 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 dark:placeholder-gray-400"
         />
         <button
+          type="button"
+          aria-label="Enviar mensagem"
           onClick={handleSubmit}
           disabled={disabled || !text.trim()}
           className="flex h-[44px] w-[44px] items-center justify-center rounded-xl bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40"

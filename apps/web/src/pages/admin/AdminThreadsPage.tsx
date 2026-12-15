@@ -27,7 +27,9 @@ export default function AdminThreadsPage() {
                 <th className="pb-2 pr-4 font-medium">Usuário</th>
                 <th className="pb-2 pr-4 font-medium">Título</th>
                 <th className="pb-2 pr-4 font-medium">Atualizado</th>
-                <th className="pb-2 font-medium" />
+                <th className="pb-2 font-medium">
+                  <span className="sr-only">Ações</span>
+                </th>
               </tr>
             </thead>
             <tbody>

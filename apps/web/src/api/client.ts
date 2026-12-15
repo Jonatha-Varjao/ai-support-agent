@@ -4,7 +4,9 @@ export class ApiError extends Error {
   }
 }
 
-export function toQuery(params: Record<string, unknown>): string {
+export function toQuery(
+  params: Record<string, string | number | boolean | null | undefined>,
+): string {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null || value === "") continue;
@@ -34,6 +36,10 @@ export async function apiFetch<T>(
     credentials: "include",
   });
   if (!res.ok) await throwApiError(res);
-  if (res.status === 204) return undefined as T;
+  if (res.status === 204) {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    return undefined as T;
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return res.json() as Promise<T>;
 }

@@ -26,6 +26,7 @@ export default function UnansweredPage() {
       <div className="mb-4 flex items-center justify-between">
         <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">Perguntas não respondidas</h2>
         <select
+          aria-label="Filtrar por resolução"
           value={resolvedFilter}
           onChange={(e) => { setResolvedFilter(e.target.value); setPage(1); }}
           className="rounded-lg border border-gray-300 px-3 py-1.5 text-sm text-gray-900 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
@@ -56,7 +57,9 @@ export default function UnansweredPage() {
                 <th className="pb-2 pr-4 font-medium">Motivo</th>
                 <th className="pb-2 pr-4 font-medium">Conversa</th>
                 <th className="pb-2 pr-4 font-medium">Data</th>
-                <th className="pb-2 font-medium" />
+                <th className="pb-2 font-medium">
+                  <span className="sr-only">Ações</span>
+                </th>
               </tr>
             </thead>
             <tbody>

@@ -39,9 +39,17 @@ export const KB_CATEGORIES: { value: KBCategory; label: string }[] = [
   { value: "faq", label: "FAQ" },
 ];
 
-export const KB_CATEGORY_LABELS: Record<KBCategory, string> = Object.fromEntries(
-  KB_CATEGORIES.map((c) => [c.value, c.label]),
-) as Record<KBCategory, string>;
+export const KB_CATEGORY_LABELS: Record<KBCategory, string> = {
+  product: "Produto",
+  service: "Serviço",
+  flow: "Fluxo interno",
+  institutional: "Informação institucional",
+  faq: "FAQ",
+};
+
+export function isKBCategory(value: string): value is KBCategory {
+  return KB_CATEGORIES.some((category) => category.value === value);
+}
 
 export const ADMIN_PAGE_SIZE = 50;
 

@@ -12,13 +12,15 @@ export default function UserMenu() {
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    if (!open) return;
     const handleClick = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+      if (!(e.target instanceof Node)) return;
+      if (menuRef.current && !menuRef.current.contains(e.target)) {
         setOpen(false);
       }
     };
-    document.addEventListener("mousedown", handleClick);
+    if (open) {
+      document.addEventListener("mousedown", handleClick);
+    }
     return () => document.removeEventListener("mousedown", handleClick);
   }, [open]);
 
@@ -31,7 +33,7 @@ export default function UserMenu() {
     }
     queryClient.clear();
     logout();
-    navigate("/login", { replace: true });
+    await navigate("/login", { replace: true });
   };
 
   return (

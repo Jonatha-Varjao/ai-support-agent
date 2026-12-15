@@ -26,7 +26,7 @@ export default function LoginPage() {
     try {
       const res = await login(email);
       setUser(res.user);
-      navigate("/", { replace: true });
+      await navigate("/", { replace: true });
     } catch (err) {
       if (err instanceof ApiError) {
         setError(err.detail);
@@ -57,7 +57,6 @@ export default function LoginPage() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="seu@email.com"
-              autoFocus
               className="w-full rounded-lg border border-gray-300 px-4 py-2.5 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 dark:placeholder-gray-500"
             />
           </div>

@@ -39,6 +39,7 @@ export default function HandoffsPage() {
       <div className="mb-4 flex items-center justify-between">
         <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">Solicitações de atendimento</h2>
         <select
+          aria-label="Filtrar por status"
           value={statusFilter}
           onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
           className="rounded-lg border border-gray-300 px-3 py-1.5 text-sm text-gray-900 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100"
@@ -70,7 +71,9 @@ export default function HandoffsPage() {
                 <th className="pb-2 pr-4 font-medium">Conversa</th>
                 <th className="pb-2 pr-4 font-medium">Status</th>
                 <th className="pb-2 pr-4 font-medium">Data</th>
-                <th className="pb-2 font-medium" />
+                <th className="pb-2 font-medium">
+                  <span className="sr-only">Ações</span>
+                </th>
               </tr>
             </thead>
             <tbody>

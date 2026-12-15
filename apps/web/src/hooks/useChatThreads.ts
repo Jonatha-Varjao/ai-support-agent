@@ -32,7 +32,7 @@ export function useRenameThread() {
   return useMutation<{ id: string; title: string; updated_at: string }, Error, { id: string; title: string }>({
     mutationFn: ({ id, title }) => renameThread(id, { title }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["threads"] });
+      void qc.invalidateQueries({ queryKey: ["threads"] });
     },
   });
 }
@@ -42,7 +42,7 @@ export function useDeleteThread() {
   return useMutation<void, Error, string>({
     mutationFn: (id: string) => deleteThread(id),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["threads"] });
+      void qc.invalidateQueries({ queryKey: ["threads"] });
     },
   });
 }
