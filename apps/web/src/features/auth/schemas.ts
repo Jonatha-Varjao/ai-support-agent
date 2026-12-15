@@ -1,5 +1,5 @@
-import { z } from "zod";
+export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-const emailSchema = z.string().email("Email inválido");
-export const loginSchema = z.object({ email: emailSchema });
-
+export function validateEmail(email: string): string | null {
+  return EMAIL_PATTERN.test(email) ? null : "Email inválido";
+}

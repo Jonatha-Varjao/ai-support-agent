@@ -1,7 +1,5 @@
-import { apiFetch } from "./client";
+import { apiFetch, toQuery } from "./client";
 import type { MessageItem } from "./chat";
-
-// ── Shared ──────────────────────────────────────────────────────────────────
 
 export type KBCategory = "product" | "service" | "flow" | "institutional" | "faq";
 
@@ -11,8 +9,6 @@ export interface Page<T> {
   page: number;
   size: number;
 }
-
-// ── KB ──────────────────────────────────────────────────────────────────────
 
 export interface KBListItem {
   id: string;
@@ -50,19 +46,11 @@ export const KB_CATEGORY_LABELS: Record<KBCategory, string> = Object.fromEntries
 export const ADMIN_PAGE_SIZE = 50;
 
 export function listKB(params: { category?: string; page?: number; size?: number } = {}) {
-  const qs = new URLSearchParams();
-  if (params.category) qs.set("category", params.category);
-  if (params.page) qs.set("page", String(params.page));
-  if (params.size) qs.set("size", String(params.size));
-  const url = `/admin/kb${qs.toString() ? `?${qs}` : ""}`;
-  return apiFetch<Page<KBListItem>>(url);
+  return apiFetch<Page<KBListItem>>(`/admin/kb${toQuery(params)}`);
 }
 
 export function createKB(body: KBCreateRequest) {
-  return apiFetch<KBListItem>("/admin/kb", {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  return apiFetch<KBListItem>("/admin/kb", { method: "POST", body: JSON.stringify(body) });
 }
 
 export function updateKB(id: string, body: KBUpdateRequest) {
@@ -73,12 +61,8 @@ export function updateKB(id: string, body: KBUpdateRequest) {
 }
 
 export function deleteKB(id: string) {
-  return apiFetch<void>(`/admin/kb/${encodeURIComponent(id)}`, {
-    method: "DELETE",
-  });
+  return apiFetch<void>(`/admin/kb/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
-
-// ── Unanswered ──────────────────────────────────────────────────────────────
 
 export type UnansweredReason = "no_context" | "injection";
 
@@ -98,13 +82,7 @@ export interface UnansweredListItem {
 export function listUnanswered(
   params: { reason?: UnansweredReason; resolved?: boolean; page?: number; size?: number } = {},
 ) {
-  const qs = new URLSearchParams();
-  if (params.reason) qs.set("reason", params.reason);
-  if (params.resolved !== undefined) qs.set("resolved", String(params.resolved));
-  if (params.page) qs.set("page", String(params.page));
-  if (params.size) qs.set("size", String(params.size));
-  const url = `/admin/unanswered${qs.toString() ? `?${qs}` : ""}`;
-  return apiFetch<Page<UnansweredListItem>>(url);
+  return apiFetch<Page<UnansweredListItem>>(`/admin/unanswered${toQuery(params)}`);
 }
 
 export function updateUnanswered(id: string, body: { resolved?: boolean }) {
@@ -113,8 +91,6 @@ export function updateUnanswered(id: string, body: { resolved?: boolean }) {
     body: JSON.stringify(body),
   });
 }
-
-// ── Handoffs ────────────────────────────────────────────────────────────────
 
 export type HandoffStatus = "open" | "contacted" | "closed";
 
@@ -132,12 +108,10 @@ export interface HandoffUpdateRequest {
 }
 
 export function listHandoffs(params: { status?: string; page?: number; size?: number } = {}) {
-  const qs = new URLSearchParams();
-  if (params.status && params.status !== "all") qs.set("status", params.status);
-  if (params.page) qs.set("page", String(params.page));
-  if (params.size) qs.set("size", String(params.size));
-  const url = `/admin/handoffs${qs.toString() ? `?${qs}` : ""}`;
-  return apiFetch<Page<HandoffListItem>>(url);
+  const { status, ...rest } = params;
+  return apiFetch<Page<HandoffListItem>>(
+    `/admin/handoffs${toQuery({ ...rest, status: status === "all" ? undefined : status })}`,
+  );
 }
 
 export function updateHandoff(id: string, body: HandoffUpdateRequest) {
@@ -147,8 +121,6 @@ export function updateHandoff(id: string, body: HandoffUpdateRequest) {
   });
 }
 
-// ── Admin Threads ──────────────────────────────────────────────────────────
-
 export interface AdminThreadItem {
   id: string;
   title: string;
@@ -157,17 +129,12 @@ export interface AdminThreadItem {
 }
 
 export function listAllThreads(params: { user_id?: string; page?: number; size?: number } = {}) {
-  const qs = new URLSearchParams();
-  if (params.user_id) qs.set("user_id", params.user_id);
-  if (params.page) qs.set("page", String(params.page));
-  if (params.size) qs.set("size", String(params.size));
-  const url = `/admin/threads${qs.toString() ? `?${qs}` : ""}`;
-  return apiFetch<Page<AdminThreadItem>>(url);
+  return apiFetch<Page<AdminThreadItem>>(`/admin/threads${toQuery(params)}`);
 }
 
 export function getAdminMessages(threadId: string, limit?: number) {
-  const qs = new URLSearchParams();
-  if (limit) qs.set("limit", String(limit));
-  const url = `/admin/threads/${encodeURIComponent(threadId)}/messages${qs.toString() ? `?${qs}` : ""}`;
-  return apiFetch<MessageItem[]>(url);
+  const query = toQuery({ limit });
+  return apiFetch<MessageItem[]>(
+    `/admin/threads/${encodeURIComponent(threadId)}/messages${query}`,
+  );
 }

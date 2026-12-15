@@ -1,4 +1,4 @@
-import { apiFetch, ApiError } from "./client";
+import { apiFetch } from "./client";
 
 export interface User {
   id: string;
@@ -11,18 +11,11 @@ export interface LoginResponse {
   user: User;
 }
 
-export async function login(email: string): Promise<LoginResponse> {
-  const res = await fetch("/auth/login", {
+export function login(email: string): Promise<LoginResponse> {
+  return apiFetch<LoginResponse>("/auth/login", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email }),
-    credentials: "include",
   });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new ApiError(res.status, body.detail ?? res.statusText);
-  }
-  return res.json();
 }
 
 export async function logout(): Promise<void> {
@@ -33,6 +26,6 @@ export async function logout(): Promise<void> {
   }
 }
 
-export async function me(): Promise<User> {
+export function me(): Promise<User> {
   return apiFetch<User>("/auth/me");
 }

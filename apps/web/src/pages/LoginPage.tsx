@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { login } from "../api/auth";
 import { useAuthStore } from "../features/auth/store";
 import { ApiError } from "../api/client";
-import { loginSchema } from "../features/auth/schemas";
+import { validateEmail } from "../features/auth/schemas";
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -16,15 +16,15 @@ export default function LoginPage() {
     e.preventDefault();
     setError("");
 
-    const parsed = loginSchema.safeParse({ email });
-    if (!parsed.success) {
-      setError(parsed.error.errors[0].message);
+    const validationError = validateEmail(email);
+    if (validationError) {
+      setError(validationError);
       return;
     }
 
     setLoading(true);
     try {
-      const res = await login(parsed.data.email);
+      const res = await login(email);
       setUser(res.user);
       navigate("/", { replace: true });
     } catch (err) {

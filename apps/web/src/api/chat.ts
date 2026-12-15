@@ -1,4 +1,7 @@
-import { apiFetch, ApiError } from "./client";
+import { apiFetch, throwApiError, toQuery } from "./client";
+import { parseSseEvents, type ChatEvent } from "../lib/sse";
+
+export type { ChatEvent };
 
 export interface ThreadListItem {
   id: string;
@@ -14,10 +17,6 @@ export interface MessageItem {
   created_at: string;
 }
 
-export type ChatEvent =
-  | { type: "token"; content: string }
-  | { type: "done"; message_id: string; thread_id: string; cached?: boolean; blocked?: boolean };
-
 export async function* streamChat(opts: {
   thread_id?: string;
   content: string;
@@ -26,22 +25,12 @@ export async function* streamChat(opts: {
   const res = await fetch("/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      thread_id: opts.thread_id,
-      content: opts.content,
-    }),
+    body: JSON.stringify({ thread_id: opts.thread_id, content: opts.content }),
     credentials: "include",
     signal: opts.signal,
   });
 
-  if (!res.ok) {
-    if (res.status === 401) {
-      window.dispatchEvent(new CustomEvent("auth:expired"));
-    }
-    const body = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new ApiError(res.status, body.detail ?? res.statusText);
-  }
-
+  if (!res.ok) await throwApiError(res);
   if (!res.body) throw new Error("No response body");
 
   const reader = res.body.getReader();
@@ -52,26 +41,14 @@ export async function* streamChat(opts: {
     while (true) {
       const { done, value } = await reader.read();
       if (value) buffer += decoder.decode(value, { stream: true });
-      if (done && buffer === "") break;
+      if (done) buffer += decoder.decode();
 
-      const parts = buffer.split("\n\n");
-      buffer = done ? "" : (parts.pop() ?? "");
-
-      for (const part of parts) {
-        const line = part.trim();
-        if (!line.startsWith("data: ")) continue;
-        const json = line.slice(6);
-        try {
-          const raw = JSON.parse(json);
-          if (raw.type === "token" || raw.type === "done") {
-            yield raw as ChatEvent;
-          }
-          if (raw.type === "done") return;
-        } catch {
-          // skip malformed JSON frames
-        }
+      const parsed = parseSseEvents(done ? `${buffer}\n\n` : buffer);
+      buffer = done ? "" : parsed.rest;
+      for (const event of parsed.events) {
+        yield event;
+        if (event.type === "done") return;
       }
-
       if (done) break;
     }
   } finally {
@@ -79,23 +56,19 @@ export async function* streamChat(opts: {
   }
 }
 
-export async function listThreads(): Promise<ThreadListItem[]> {
+export function listThreads(): Promise<ThreadListItem[]> {
   return apiFetch<ThreadListItem[]>("/threads");
 }
 
-export async function getMessages(
+export function getMessages(
   threadId: string,
   opts?: { before?: string; limit?: number },
 ): Promise<MessageItem[]> {
-  const params = new URLSearchParams();
-  if (opts?.before) params.set("before", opts.before);
-  if (opts?.limit) params.set("limit", String(opts.limit));
-  const qs = params.toString();
-  const url = `/threads/${encodeURIComponent(threadId)}/messages${qs ? `?${qs}` : ""}`;
-  return apiFetch<MessageItem[]>(url);
+  const query = toQuery({ before: opts?.before, limit: opts?.limit });
+  return apiFetch<MessageItem[]>(`/threads/${encodeURIComponent(threadId)}/messages${query}`);
 }
 
-export async function renameThread(
+export function renameThread(
   id: string,
   body: { title: string },
 ): Promise<{ id: string; title: string; updated_at: string }> {
@@ -105,7 +78,7 @@ export async function renameThread(
   });
 }
 
-export async function deleteThread(id: string): Promise<void> {
+export function deleteThread(id: string): Promise<void> {
   return apiFetch<void>(`/threads/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });

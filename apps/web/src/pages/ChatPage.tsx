@@ -5,17 +5,18 @@ import { useMessages } from "../hooks/useChatThreads";
 import { useStreamChat } from "../hooks/useStreamChat";
 import { ApiError } from "../api/client";
 import MessageBubble from "../components/MessageBubble";
-import TypingIndicator from "../components/TypingIndicator";
+import InFlightMessages from "../components/InFlightMessages";
 import ChatInput from "../components/ChatInput";
 import Spinner from "../components/Spinner";
 
 export default function ChatPage() {
   const { threadId } = useParams<{ threadId: string }>();
   const { data: serverMessages, isLoading, error, refetch } = useMessages(threadId);
-  const { inFlight, clearInFlight } = useChatStore();
+  const inFlight = useChatStore((s) => s.inFlight);
+  const clearInFlight = useChatStore((s) => s.clearInFlight);
   const { send, streaming } = useStreamChat({
     threadId,
-    onDone: useCallback(async (tid: string) => {
+    onDone: useCallback(async () => {
       await refetch();
       clearInFlight();
     }, [refetch, clearInFlight]),
@@ -41,7 +42,7 @@ export default function ChatPage() {
 
   const handleSend = useCallback(async (text: string) => {
     if (!threadId) return;
-    send(text);
+    await send(text);
   }, [threadId, send]);
 
   if (error instanceof ApiError && error.status === 404) {
@@ -67,16 +68,7 @@ export default function ChatPage() {
           {messages.filter(msg => msg.role !== "tool").map((msg) => (
             <MessageBubble key={msg.id} role={msg.role as "user" | "assistant"} content={msg.content} timestamp={msg.created_at} />
           ))}
-          {inFlight && inFlight.threadId === threadId && inFlight.userContent && (
-            <MessageBubble role="user" content={inFlight.userContent} timestamp={inFlight.createdAt} />
-          )}
-          {inFlight && inFlight.threadId === threadId && (
-            inFlight.text ? (
-              <MessageBubble role="assistant" content={inFlight.text} />
-            ) : (
-              <TypingIndicator />
-            )
-          )}
+          <InFlightMessages threadId={threadId} />
           <div ref={bottomRef} />
         </div>
       </div>
