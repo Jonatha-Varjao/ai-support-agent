@@ -158,10 +158,16 @@ class SemanticCache:
                 "PARAMS", "2", "vec", self._pack(query_vec), "SORTBY", "vector_distance",
                 "RETURN", "4", "answer", "sources", "entry_id", "vector_distance", "DIALECT", "2",
             )
-            if not raw or int(raw[0]) == 0:
-                return None
-            fields = raw[2]
-            data = {fields[i]: fields[i + 1] for i in range(0, len(fields), 2)}
+            if isinstance(raw, dict):
+                results = raw.get("results") or []
+                if not results:
+                    return None
+                data = results[0].get("extra_attributes") or {}
+            else:
+                if not raw or int(raw[0]) == 0:
+                    return None
+                fields = raw[2]
+                data = {fields[i]: fields[i + 1] for i in range(0, len(fields), 2)}
             distance = float(data.get("vector_distance", 2.0))
             similarity = 1 - distance
             if similarity < self.tau:
